@@ -626,6 +626,20 @@ function App() {
     try { localStorage.setItem("dts-theme", theme); } catch {}
   }, [theme]);
 
+  const [activeTab, setActiveTab] = useState(() => {
+    try { return localStorage.getItem("dts-tab") || "calculadora"; } catch { return "calculadora"; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("dts-tab", activeTab); } catch {}
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [activeTab]);
+
+  const TABS = [
+    { id: "calculadora", label: "🧮 Calculadora", desc: "Simular ganancias y configurar" },
+    { id: "rutina", label: "📋 Rutina diaria", desc: "Checklist por hora" },
+    { id: "glosario", label: "📘 Glosario", desc: "Términos simples" },
+  ];
+
   const [capital, setCapital] = useState(10000);
   const [goal, setGoal] = useState(1000);
   const [riskPct, setRiskPct] = useState(1);
@@ -677,8 +691,29 @@ function App() {
         </div>
       </header>
 
+      <nav className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-6 py-3">
+          <div className="flex gap-2 overflow-x-auto">
+            {TABS.map(tab => (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`px-5 py-2.5 rounded-lg text-sm font-medium transition whitespace-nowrap ${
+                  activeTab === tab.id
+                    ? "bg-blue-600 text-white shadow"
+                    : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </nav>
+
       <main className="max-w-7xl mx-auto px-6 mt-6 space-y-6">
 
+        {activeTab === "calculadora" && <>
         <section className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
           <h2 className="text-sm font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-3">Perfiles predefinidos</h2>
           <div className="flex flex-wrap gap-2">
@@ -757,18 +792,23 @@ function App() {
           <p className="text-sm text-amber-900 dark:text-amber-200">Nuestro backtest sobre TSLA (2026-10-19, 59 sesiones reales) dio <strong>avg R neto de costos = -0.080 R</strong>. Es decir: <strong>la regla ORB "pura" pierde plata</strong> en promedio.</p>
           <p className="text-sm text-amber-900 dark:text-amber-200 mt-2">El win rate que pongas aquí es tu <em>hipótesis</em>. Confírmalo con 30-50 trades en paper antes de pasar a live.</p>
         </section>
+        </>}
 
+        {activeTab === "rutina" && <>
         <section className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
-          <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-3">📘 Glosario (para cuando no recuerdes un término)</h2>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">Todos los conceptos del panel explicados en simple. Buscador incluido.</p>
-          <Glossary />
-        </section>
-
-        <section className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
-          <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-3">Rutina diaria</h2>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">Checklist cronológico para operar hoy. Los tiempos son ET.</p>
+          <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-1">Rutina diaria</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">Checklist cronológico para operar hoy. Los tiempos son ET. Marca a medida que ejecutas cada paso.</p>
           <DailyRoutine />
         </section>
+        </>}
+
+        {activeTab === "glosario" && <>
+        <section className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
+          <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-1">📘 Glosario (para dummies)</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">Todos los conceptos del panel explicados en simple. Usa el buscador para ir directo al término que no recuerdes.</p>
+          <Glossary />
+        </section>
+        </>}
 
         <footer className="text-center text-sm text-slate-500 dark:text-slate-500 pt-4 border-t border-slate-200 dark:border-slate-800">
           Panel operativo · Todo corre en tu navegador. Nada se envía a servidores. No es consejo financiero.<br />
