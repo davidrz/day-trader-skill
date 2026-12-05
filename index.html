@@ -534,9 +534,28 @@ function CopyBtn({ text, label }) {
   );
 }
 
-function TickerCard({ ticker, onRemove, onToggleViewed, isViewed }) {
+const SECTOR_COLORS = {
+  "Information Technology":    "bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300",
+  "Health Care":               "bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300",
+  "Financials":                "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300",
+  "Consumer Discretionary":    "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300",
+  "Communication Services":    "bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300",
+  "Industrials":               "bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200",
+  "Consumer Staples":          "bg-lime-100 text-lime-800 dark:bg-lime-900/40 dark:text-lime-300",
+  "Energy":                    "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-300",
+  "Utilities":                 "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-300",
+  "Materials":                 "bg-stone-200 text-stone-800 dark:bg-stone-700 dark:text-stone-200",
+  "Real Estate":               "bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-300",
+  "ETF":                       "bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-300",
+  "ETF (apalancado)":          "bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-900/40 dark:text-fuchsia-300",
+  "ETF (volatilidad)":         "bg-pink-100 text-pink-800 dark:bg-pink-900/40 dark:text-pink-300",
+};
+
+function TickerCard({ ticker, onRemove, onToggleViewed, isViewed, metadata }) {
   const { symbol, source, price, at, or_high, or_low, pct_over } = ticker;
   const isScannerHit = source === "scanner";
+  const info = metadata?.[symbol] || metadata?.[symbol.replace(".", "-")];
+  const sectorClass = info?.sector ? (SECTOR_COLORS[info.sector] || "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300") : "";
   const risk = isScannerHit ? (price - (or_high + or_low) / 2) : null;
   const cmds = {
     news: `python3 ~/projects/day-trader-skill/trader-news/news.py --tickers ${symbol} --hours 12`,
@@ -557,11 +576,24 @@ function TickerCard({ ticker, onRemove, onToggleViewed, isViewed }) {
   return (
     <div className={`border rounded-lg p-4 transition ${isViewed ? "opacity-50 bg-slate-50 dark:bg-slate-800/40" : "bg-white dark:bg-slate-900"} border-slate-200 dark:border-slate-700`}>
       <div className="flex items-start justify-between mb-2">
-        <div className="flex items-center gap-2">
-          <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100">{symbol}</h3>
-          <span className={`text-xs px-2 py-0.5 rounded-full ${isScannerHit ? "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}>
-            {isScannerHit ? "scanner" : source}
-          </span>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100">{symbol}</h3>
+            {info?.name && (
+              <span className="text-sm text-slate-600 dark:text-slate-400 truncate">({info.name})</span>
+            )}
+            <span className={`text-xs px-2 py-0.5 rounded-full ${isScannerHit ? "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}>
+              {isScannerHit ? "scanner" : source}
+            </span>
+          </div>
+          {info?.sector && (
+            <div className="mt-1 flex items-center gap-1 flex-wrap">
+              <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${sectorClass}`}>{info.sector}</span>
+              {info.industry && info.industry !== info.sector && (
+                <span className="text-[10px] text-slate-500 dark:text-slate-500">· {info.industry}</span>
+              )}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-1">
           <label className="text-xs text-slate-500 dark:text-slate-400 cursor-pointer flex items-center gap-1">
@@ -775,6 +807,16 @@ read -p "Presiona Enter para cerrar..."
 }
 
 function Watchlist() {
+  const [metadata, setMetadata] = useState(null);
+  const [metaStatus, setMetaStatus] = useState("loading");
+
+  useEffect(() => {
+    fetch("tickers-metadata.json")
+      .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+      .then(d => { setMetadata(d); setMetaStatus("ready"); })
+      .catch(err => { console.warn("tickers-metadata.json no cargó:", err); setMetaStatus("failed"); });
+  }, []);
+
   const [tickers, setTickers] = useState(() => {
     try { return JSON.parse(localStorage.getItem("dts-watchlist") || "[]"); } catch { return []; }
   });
@@ -896,6 +938,15 @@ function Watchlist() {
             <div><span className="font-semibold">{tickers.length}</span> tickers en la lista</div>
             <div>{viewedCount} vistos</div>
           </div>
+          {metaStatus === "ready" && metadata && (
+            <div className="mb-3 text-xs text-slate-500 dark:text-slate-400">
+              Metadata cargada: {Object.keys(metadata).length} tickers con nombre + sector.
+              Coincidentes en tu watchlist: {tickers.filter(t => metadata[t.symbol] || metadata[t.symbol.replace(".","-")]).length} de {tickers.length}.
+            </div>
+          )}
+          {metaStatus === "failed" && (
+            <div className="mb-3 text-xs text-amber-600 dark:text-amber-400">⚠ No se pudo cargar tickers-metadata.json (los cards se muestran sin nombre/sector).</div>
+          )}
           <div className="grid md:grid-cols-2 gap-3">
             {tickers.map((t) => (
               <TickerCard
@@ -904,6 +955,7 @@ function Watchlist() {
                 isViewed={viewed.has(t.symbol)}
                 onRemove={removeTicker}
                 onToggleViewed={toggleViewed}
+                metadata={metadata}
               />
             ))}
           </div>
