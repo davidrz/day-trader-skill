@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Day Trader — Panel Operativo</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = { darkMode: 'class' }
+</script>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  .tooltip { position: relative; display: inline-block; cursor: help; }
+  .tooltip .tt-text {
+    visibility: hidden; opacity: 0; transition: opacity 0.2s;
+    position: absolute; z-index: 20; bottom: 125%; left: 50%; transform: translateX(-50%);
+    background: #1f2937; color: white; padding: 8px 12px; border-radius: 6px;
+    font-size: 12px; width: 280px; text-align: left; line-height: 1.4;
+  }
+  .dark .tooltip .tt-text { background: #e2e8f0; color: #0f172a; }
+  .tooltip:hover .tt-text { visibility: visible; opacity: 1; }
+  input[type=range] { -webkit-appearance: none; height: 6px; background: #e5e7eb; border-radius: 3px; outline: none; }
+  .dark input[type=range] { background: #475569; }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 18px; height: 18px;
+    background: #2563eb; border-radius: 50%; cursor: pointer; border: 2px solid white; box-shadow: 0 0 0 1px #2563eb;
+  }
+  .dark input[type=range]::-webkit-slider-thumb { background: #60a5fa; border-color: #0f172a; box-shadow: 0 0 0 1px #60a5fa; }
+  input[type=range]::-moz-range-thumb {
+    width: 18px; height: 18px; background: #2563eb; border-radius: 50%; cursor: pointer; border: 2px solid white;
+  }
+  .check-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; }
+  .check-item input[type=checkbox] { margin-top: 4px; width: 16px; height: 16px; cursor: pointer; accent-color: #16a34a; }
+  .check-item.done span { text-decoration: line-through; color: #9ca3af; }
+  .dark .check-item.done span { color: #64748b; }
+  code.inline { background: #f3f4f6; padding: 1px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
+  .dark code.inline { background: #334155; color: #e2e8f0; }
+  details > summary { list-style: none; cursor: pointer; }
+  details > summary::-webkit-details-marker { display: none; }
+  details[open] > summary .chevron { transform: rotate(90deg); }
+  .chevron { display: inline-block; transition: transform 0.15s; }
+</style>
+</head>
+<body class="bg-slate-50 dark:bg-slate-950">
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useMemo, useEffect, useCallback } = React;
+
+// ============================================================================
+// Monte Carlo simulation
+// ============================================================================
+
+function seededRandom(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
+}
+
+function simulateMonth(cfg, winRate, rand) {
+  const { riskPerTrade, maxDailyLoss, maxTradesPerDay, tradingDays, targetR, costsPerTrade } = cfg;
+  let pnl = 0;
+  const winAmt = riskPerTrade * targetR - costsPerTrade;
+  const lossAmt = -riskPerTrade - costsPerTrade;
+  for (let d = 0; d < tradingDays; d++) {
+    let daily = 0;
+    for (let t = 0; t < maxTradesPerDay; t++) {
+      if (daily <= -maxDailyLoss) break;
+      daily += (rand() < winRate) ? winAmt : lossAmt;
+    }
+    pnl += daily;
+  }
+  return pnl;
+}
+
+function monteCarlo(cfg, winRate, n = 3000) {
+  const rand = seededRandom(42);
+  const results = [];
+  for (let i = 0; i < n; i++) results.push(simulateMonth(cfg, winRate, rand));
+  results.sort((a, b) => a - b);
+  const pct = (q) => results[Math.min(results.length - 1, Math.floor(q * results.length))];
+  const mean = results.reduce((a, b) => a + b, 0) / n;
+  const profitable = results.filter(r => r > 0).length / n;
+  return { p5: pct(0.05), p25: pct(0.25), p50: pct(0.5), p75: pct(0.75), p95: pct(0.95), mean, profitable, results };
+}
+
+function simulate12Months(cfg, winRate, nPaths = 100) {
+  const rand = seededRandom(42);
+  const paths = [];
+  for (let p = 0; p < nPaths; p++) {
+    const path = [cfg.capital];
+    let bal = cfg.capital;
+    for (let m = 0; m < 12; m++) {
+      bal += simulateMonth(cfg, winRate, rand);
+      path.push(bal);
+    }
+    paths.push(path);
+  }
+  const bands = [];
+  for (let m = 0; m <= 12; m++) {
+    const vals = paths.map(p => p[m]).sort((a, b) => a - b);
+    const pct = (q) => vals[Math.min(vals.length - 1, Math.floor(q * vals.length))];
+    bands.push({ m, p5: pct(0.05), p25: pct(0.25), p50: pct(0.5), p75: pct(0.75), p95: pct(0.95) });
+  }
+  return { paths, bands };
+}
+
+function histogram(values, nBins = 20) {
+  if (!values.length) return { bins: [], min: 0, max: 0, step: 1 };
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const step = (max - min) / nBins;
+  const bins = new Array(nBins).fill(0);
+  for (const v of values) {
+    const i = Math.min(nBins - 1, Math.floor((v - min) / step));
+    bins[i]++;
+  }
+  return { bins, min, max, step };
+}
+
+// ============================================================================
+// Formatters
+// ============================================================================
+const fmtUSD = (v) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(v);
+const fmtPct = (v, d = 1) => `${(v * 100).toFixed(d)}%`;
+
+// ============================================================================
+// Helpers
+// ============================================================================
+function Help({ text }) {
+  return (
+    <span className="tooltip ml-1 text-slate-400 dark:text-slate-500">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="inline"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+      <span className="tt-text">{text}</span>
+    </span>
+  );
+}
+
+function Slider({ label, help, value, min, max, step, onChange, fmt = (v) => v, unit = "" }) {
+  return (
+    <div className="mb-4">
+      <div className="flex justify-between items-center mb-1">
+        <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center">
+          {label}
+          <Help text={help} />
+        </label>
+        <span className="text-sm font-mono font-semibold text-blue-600 dark:text-blue-400">{fmt(value)}{unit}</span>
+      </div>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full" />
+    </div>
+  );
+}
+
+function NumInput({ label, help, value, onChange, unit = "$", min = 0 }) {
+  return (
+    <div className="mb-4">
+      <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center mb-1">
+        {label}
+        <Help text={help} />
+      </label>
+      <div className="flex items-center">
+        <span className="text-slate-500 dark:text-slate-400 mr-2">{unit}</span>
+        <input type="number" value={value} min={min} onChange={(e) => onChange(Number(e.target.value))} className="border border-slate-300 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 rounded px-3 py-1.5 w-full text-sm font-mono" />
+      </div>
+    </div>
+  );
+}
+
+function Select({ label, help, value, options, onChange }) {
+  return (
+    <div className="mb-4">
+      <label className="text-sm font-medium text-slate-700 dark:text-slate-300 flex items-center mb-1">
+        {label}
+        <Help text={help} />
+      </label>
+      <select value={value} onChange={(e) => onChange(Number(e.target.value))} className="border border-slate-300 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 rounded px-3 py-1.5 w-full text-sm font-mono">
+        {options.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+      </select>
+    </div>
+  );
+}
+
+function Metric({ label, value, sub, color = "slate" }) {
+  const colors = {
+    slate: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200",
+    green: "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300",
+    red: "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300",
+    yellow: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-300",
+    blue: "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300",
+  };
+  return (
+    <div className={`rounded-lg p-3 ${colors[color] || colors.slate}`}>
+      <div className="text-xs font-medium opacity-75">{label}</div>
+      <div className="text-2xl font-bold mt-1">{value}</div>
+      {sub && <div className="text-xs mt-1 opacity-70">{sub}</div>}
+    </div>
+  );
+}
+
+// ============================================================================
+// Charts (pure SVG) — theme-aware
+// ============================================================================
+function useChartTheme() {
+  const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains("dark"));
+  useEffect(() => {
+    const obs = new MutationObserver(() => setIsDark(document.documentElement.classList.contains("dark")));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => obs.disconnect();
+  }, []);
+  return isDark ? {
+    text: "#e2e8f0", muted: "#94a3b8", grid: "#334155",
+    primary: "#60a5fa", primaryLight: "#1e40af", positive: "#4ade80", negative: "#f87171",
+  } : {
+    text: "#0f172a", muted: "#64748b", grid: "#e2e8f0",
+    primary: "#2563eb", primaryLight: "#93c5fd", positive: "#16a34a", negative: "#ef4444",
+  };
+}
+
+function CapitalChart({ bands, goal, capital }) {
+  const t = useChartTheme();
+  const W = 700, H = 280, pad = { l: 60, r: 20, t: 20, b: 40 };
+  const innerW = W - pad.l - pad.r, innerH = H - pad.t - pad.b;
+  const minY = Math.min(bands[0].p5, ...bands.map(b => b.p5), capital * 0.5);
+  const maxY = Math.max(bands[12].p95, ...bands.map(b => b.p95), goal);
+  const scaleY = (v) => pad.t + innerH - ((v - minY) / (maxY - minY)) * innerH;
+  const scaleX = (m) => pad.l + (m / 12) * innerW;
+  const path = (key) => bands.map((b, i) => `${i === 0 ? "M" : "L"} ${scaleX(b.m)} ${scaleY(b[key])}`).join(" ");
+  const areaPath = (kLo, kHi) => {
+    const up = bands.map((b, i) => `${i === 0 ? "M" : "L"} ${scaleX(b.m)} ${scaleY(b[kHi])}`).join(" ");
+    const down = [...bands].reverse().map((b) => `L ${scaleX(b.m)} ${scaleY(b[kLo])}`).join(" ");
+    return `${up} ${down} Z`;
+  };
+  const ticksY = [];
+  const step = Math.ceil((maxY - minY) / 5 / 500) * 500;
+  for (let v = Math.ceil(minY / step) * step; v <= maxY; v += step) ticksY.push(v);
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full">
+      <text x={pad.l} y={16} fontSize="13" fontWeight="600" fill={t.text}>Evolución del capital — 12 meses (p5 · mediana · p95)</text>
+      {ticksY.map(v => (
+        <g key={v}>
+          <line x1={pad.l} x2={W - pad.r} y1={scaleY(v)} y2={scaleY(v)} stroke={t.grid} strokeWidth="1" />
+          <text x={pad.l - 8} y={scaleY(v) + 4} fontSize="10" fill={t.muted} textAnchor="end">{fmtUSD(v)}</text>
+        </g>
+      ))}
+      <line x1={pad.l} x2={W - pad.r} y1={scaleY(capital)} y2={scaleY(capital)} stroke={t.muted} strokeWidth="1.5" strokeDasharray="4 4" />
+      <text x={W - pad.r} y={scaleY(capital) - 4} fontSize="10" fill={t.muted} textAnchor="end">capital inicial {fmtUSD(capital)}</text>
+      {goal > capital && (
+        <g>
+          <line x1={pad.l} x2={W - pad.r} y1={scaleY(goal)} y2={scaleY(goal)} stroke={t.positive} strokeWidth="1.5" strokeDasharray="4 4" />
+          <text x={W - pad.r} y={scaleY(goal) - 4} fontSize="10" fill={t.positive} textAnchor="end" fontWeight="600">meta anual {fmtUSD(goal)}</text>
+        </g>
+      )}
+      <path d={areaPath("p5", "p95")} fill={t.primary} fillOpacity="0.14" />
+      <path d={areaPath("p25", "p75")} fill={t.primary} fillOpacity="0.28" />
+      <path d={path("p50")} fill="none" stroke={t.primary} strokeWidth="2.5" />
+      {[0, 3, 6, 9, 12].map(m => (
+        <text key={m} x={scaleX(m)} y={H - pad.b + 15} fontSize="10" fill={t.muted} textAnchor="middle">
+          {m === 0 ? "hoy" : `${m} meses`}
+        </text>
+      ))}
+    </svg>
+  );
+}
+
+function PnLHistogram({ results, goal }) {
+  const t = useChartTheme();
+  const { bins, min, max, step } = histogram(results, 24);
+  const W = 700, H = 260, pad = { l: 60, r: 20, t: 20, b: 40 };
+  const innerW = W - pad.l - pad.r, innerH = H - pad.t - pad.b;
+  const maxCount = Math.max(...bins, 1);
+  const barW = innerW / bins.length - 2;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full">
+      <text x={pad.l} y={16} fontSize="13" fontWeight="600" fill={t.text}>Distribución de P&L mensual (3,000 simulaciones)</text>
+      {min < 0 && max > 0 && (() => {
+        const zeroX = pad.l + ((0 - min) / (max - min)) * innerW;
+        return <line x1={zeroX} x2={zeroX} y1={pad.t} y2={H - pad.b} stroke={t.muted} strokeWidth="1.5" strokeDasharray="3 3" />;
+      })()}
+      {goal > min && goal < max && (() => {
+        const gx = pad.l + ((goal - min) / (max - min)) * innerW;
+        return (
+          <g>
+            <line x1={gx} x2={gx} y1={pad.t} y2={H - pad.b} stroke={t.positive} strokeWidth="2" strokeDasharray="4 4" />
+            <text x={gx} y={pad.t + 10} fontSize="10" fill={t.positive} textAnchor="middle" fontWeight="600">meta {fmtUSD(goal)}</text>
+          </g>
+        );
+      })()}
+      {bins.map((c, i) => {
+        const binLo = min + i * step;
+        const h = (c / maxCount) * innerH;
+        const color = binLo < 0 ? t.negative : (binLo >= goal ? t.positive : t.primary);
+        return (
+          <rect key={i}
+            x={pad.l + i * (innerW / bins.length) + 1}
+            y={pad.t + innerH - h}
+            width={barW} height={h}
+            fill={color} fillOpacity="0.7" stroke={color} strokeWidth="1" />
+        );
+      })}
+      {[0, 0.25, 0.5, 0.75, 1].map(f => {
+        const v = min + f * (max - min);
+        return <text key={f} x={pad.l + f * innerW} y={H - pad.b + 15} fontSize="10" fill={t.muted} textAnchor="middle">{fmtUSD(v)}</text>;
+      })}
+      <text x={pad.l + innerW / 2} y={H - 5} fontSize="10" fill={t.muted} textAnchor="middle">P&L del mes</text>
+    </svg>
+  );
+}
+
+function WinRateMatrix({ cfg }) {
+  const rates = [0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70];
+  const rows = rates.map(wr => {
+    const mc = monteCarlo(cfg, wr, 2000);
+    return { wr, ...mc };
+  });
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+          <tr>
+            <th className="px-3 py-2 text-left">Win rate</th>
+            <th className="px-3 py-2 text-right">Mal mes (p5)</th>
+            <th className="px-3 py-2 text-right">Mediana (p50)</th>
+            <th className="px-3 py-2 text-right">Buen mes (p95)</th>
+            <th className="px-3 py-2 text-right">Promedio</th>
+            <th className="px-3 py-2 text-right">% meses rentables</th>
+          </tr>
+        </thead>
+        <tbody className="text-slate-700 dark:text-slate-300">
+          {rows.map((r) => {
+            const highlight = r.mean > 0 ? "bg-green-50 dark:bg-green-900/20" : "bg-red-50 dark:bg-red-900/20";
+            return (
+              <tr key={r.wr} className={`border-b border-slate-100 dark:border-slate-800 ${highlight}`}>
+                <td className="px-3 py-2 font-mono font-semibold">{fmtPct(r.wr, 0)}</td>
+                <td className="px-3 py-2 text-right font-mono text-red-600 dark:text-red-400">{fmtUSD(r.p5)}</td>
+                <td className="px-3 py-2 text-right font-mono">{fmtUSD(r.p50)}</td>
+                <td className="px-3 py-2 text-right font-mono text-green-600 dark:text-green-400">{fmtUSD(r.p95)}</td>
+                <td className="px-3 py-2 text-right font-mono font-semibold">{fmtUSD(r.mean)}</td>
+                <td className="px-3 py-2 text-right font-mono">{fmtPct(r.profitable, 0)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DailyRoutine() {
+  const [checked, setChecked] = useState({});
+  const toggle = (k) => setChecked({ ...checked, [k]: !checked[k] });
+  const reset = () => setChecked({});
+  const sections = [
+    { title: "Pre-market · 8:30 – 9:30 AM ET", color: "bg-yellow-50 dark:bg-yellow-900/20 border-yellow-200 dark:border-yellow-800", items: [
+      ["pre1", "Scan diario sobre cierres de ayer", <code className="inline">scan.py daily --show 20</code>],
+      ["pre2", "Morning briefing de noticias", <code className="inline">news.py --hours 12</code>],
+      ["pre3", "Marcar si algún ticker tiene earnings esta semana (considerar skip)"],
+    ]},
+    { title: "Apertura · 9:30 – 9:45 AM ET", color: "bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800", items: [
+      ["op1", "NO entrar aún. Esperar que se forme el opening range (15 min)."],
+      ["op2", "Preseleccionar 2-3 candidatos del watchlist."],
+    ]},
+    { title: "Mañana activa · 9:45 – 12:00 ET", color: "bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800", items: [
+      ["ma1", "Primer scan ORB", <code className="inline">scan.py orb --at 09:45</code>],
+      ["ma2", "Scans periódicos (10:00, 10:15, 10:30...)"],
+      ["ma3", "Para cada candidato: news → entry watch → exit plan → timemachine → budget → risk → broker"],
+      ["ma4", "Tras tu YES: trade vivo, alerts corriendo"],
+    ]},
+    { title: "Tarde · 12:00 – 15:30 ET", color: "bg-purple-50 dark:bg-purple-900/20 border-purple-200 dark:border-purple-800", items: [
+      ["ta1", "alerts.py check corriendo mientras haya posiciones"],
+      ["ta2", "Cuidado con sobre-operar. Si vas 2/3 trades del día, parar."],
+    ]},
+    { title: "Cierre · 15:30 – 16:00 ET", color: "bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800", items: [
+      ["ci1", "NO entradas después de 15:30 (no_entries_after)"],
+      ["ci2", "15:55: flat-by-close. Posición abierta → cerrar manualmente si no lo hizo el bracket"],
+    ]},
+    { title: "Post-market · 16:00+ ET", color: "bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700", items: [
+      ["po1", "Revisar P&L del día"],
+      ["po2", "Opcional: trader-analyst sobre tickers con earnings"],
+      ["po3", "Opcional: trader-pelosi para ver trades políticos"],
+      ["po4", "Ajustar config.json si algún límite se quedó corto"],
+    ]},
+  ];
+  const total = sections.reduce((a, s) => a + s.items.length, 0);
+  const done = Object.values(checked).filter(Boolean).length;
+  return (
+    <div>
+      <div className="flex justify-between items-center mb-4">
+        <div className="text-sm text-slate-600 dark:text-slate-400">{done} / {total} tareas completadas</div>
+        <button onClick={reset} className="text-xs text-blue-600 dark:text-blue-400 hover:underline">Reiniciar</button>
+      </div>
+      <div className="space-y-3">
+        {sections.map((sec, i) => (
+          <div key={i} className={`border rounded-lg p-3 ${sec.color}`}>
+            <h4 className="font-semibold text-sm mb-2 text-slate-800 dark:text-slate-200">{sec.title}</h4>
+            {sec.items.map(([k, label, code]) => (
+              <div key={k} className={`check-item ${checked[k] ? 'done' : ''}`}>
+                <input type="checkbox" checked={!!checked[k]} onChange={() => toggle(k)} />
+                <span className="text-sm text-slate-700 dark:text-slate-300">{label} {code}</span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Glossary
+// ============================================================================
+const GLOSSARY = [
+  {
+    title: "💰 Dinero y capital",
+    color: "border-emerald-300 dark:border-emerald-700",
+    terms: [
+      ["Capital / Budget / Stake", "El dinero que depositas UNA sola vez en tu cuenta de broker. No es un gasto mensual. Si pones $5,000, ese es tu stake inicial; gana o pierde pero nadie te pide más."],
+      ["Risk por trade", "Cuánto estás dispuesto a perder en UN solo trade si sale mal. Convención sana: 1-2% del capital. Con $5,000 y 1%, son $50 por trade."],
+      ["Max daily loss", "El tope de pérdida en un solo día. Cuando lo tocas, PARAS de operar ese día. En el pack, por default es $150 (3 × $50)."],
+      ["Drawdown", "La caída desde el pico más alto de tu cuenta. Si tenías $5,500 y bajaste a $4,200, el drawdown es -24%. Es normal durante una racha mala."],
+      ["ROI mensual", "Cuánto ganas respecto a tu capital. $500/mes sobre $5,000 = 10% ROI mensual. 10% mensual es MUY alto; realista es 3-7%."],
+    ],
+  },
+  {
+    title: "🎯 El trade",
+    color: "border-blue-300 dark:border-blue-700",
+    terms: [
+      ["Entry / Entrada", "El precio al que COMPRAS. En un ORB a las 10:15, puede ser $364.18 si TSLA cerró su barra de 5 min por encima del rango de apertura."],
+      ["Stop / Stop-loss", "El precio al que CIERRAS si pierdes. Lo pones ANTES de entrar. Si entra a $364 y pones stop a $358, pierdes máximo $6/acción."],
+      ["Target / Take-profit", "El precio al que CIERRAS si ganas. Del entry a $364 con target a $370, ganas $6/acción si llega."],
+      ["R (unidad de riesgo)", "El tamaño de tu riesgo en el trade. Si entry=$364 y stop=$358, 1R = $6. Es la 'medida' con la que comparas el target."],
+      ["1R, 2R, 3R target", "Qué tan lejos está tu target medido en R. 1R = target igual al stop (ganas lo mismo que arriesgas). 2R = target al doble del stop. 3R = al triple."],
+      ["Reward:Risk (R:R)", "El ratio entre tu reward potencial y tu risk. 2R = R:R de 2 a 1. Es la métrica de 'si acierto, cuánto gano por lo que arriesgo'."],
+      ["Break-even win rate", "El % mínimo de trades ganadores que necesitas para NO perder plata. Fórmula: 1/(1+R). A 1R: 50%. A 2R: 33%. A 3R: 25%."],
+      ["Bracket order", "Una orden que incluye entry + stop + target de una sola vez. Alpaca las soporta: cuando una de las dos salidas (stop o target) se ejecuta, la otra se cancela automáticamente."],
+    ],
+  },
+  {
+    title: "📈 Setups y estrategia",
+    color: "border-indigo-300 dark:border-indigo-700",
+    terms: [
+      ["ORB (Opening Range Breakout)", "La estrategia por default del scanner. Mide el rango de precio de los primeros 15 min; si el precio rompe el high, entras long."],
+      ["Opening range", "El high y el low de los primeros 15 (o 5, o 30) minutos después del open. Es la zona de 'indecisión' del día."],
+      ["Watchlist", "Lista de acciones que vas a vigilar hoy. El scanner la genera automáticamente; tú puedes filtrarla."],
+      ["Universe", "Lista completa de ~5,900 tickers de EEUU. Se descarga una vez y se refresca cada ~1 mes."],
+      ["Flat by close", "Cerrar TODAS las posiciones antes de que termine la sesión (15:55 por default). Es la regla básica del day trading: nada se queda overnight."],
+      ["Late entry", "Entrar al setup pero mucho después del trigger original. Peligroso: el riesgo ya cambió (precio movió, stop quedó más lejos)."],
+    ],
+  },
+  {
+    title: "🎲 Estadística y simulación",
+    color: "border-purple-300 dark:border-purple-700",
+    terms: [
+      ["Win rate", "% de trades que terminan en ganancia. 55% win rate = de cada 100 trades, 55 ganan. Elite = 65-70%. Promedio = 50-55%."],
+      ["Monte Carlo", "Simular miles de escenarios aleatorios para ver el RANGO de resultados posibles (no solo el promedio). El timemachine corre 10,000 simulaciones."],
+      ["Percentil (p5, p50, p95)", "p5 = el peor 5% de resultados. p50 = la mediana (el del medio). p95 = el mejor 5%. Si tu P&L mensual tiene p50=$300 y p5=-$400, tu mediana es $300 pero 5% de los meses pierdes más de $400."],
+      ["Expected value (EV)", "Lo que esperas ganar por trade EN PROMEDIO a largo plazo. Si tu EV es positivo (+$5/trade), ganarás plata; si es negativo, perderás."],
+      ["Edge", "La ventaja estadística que tienes sobre el mercado. Sin edge (EV negativo) no importa cuánto tiempo juegues: pierdes."],
+      ["Backtest", "Correr tu estrategia sobre datos HISTÓRICOS reales (no simulados) para ver cómo habría funcionado. El timemachine lo hace: corre la misma regla sobre los últimos 60 días."],
+      ["Resampling", "Reutilizar las mismas barras reales en orden distinto para generar 10,000 'nuevos' escenarios. Es lo que hace el Monte Carlo del timemachine."],
+    ],
+  },
+  {
+    title: "💸 Costos y ejecución",
+    color: "border-amber-300 dark:border-amber-700",
+    terms: [
+      ["Slippage", "La diferencia entre el precio que querías y el precio al que REALMENTE se ejecutó la orden. En mercado típico cuesta $0.02-$0.10 por acción. Peor en mercado rápido."],
+      ["Comisión", "Lo que te cobra el broker por trade. Alpaca cobra $0 en acciones. Interactive Brokers cobra ~$1 por trade. Robinhood $0."],
+      ["Market order", "Orden que se ejecuta YA al mejor precio disponible. Más riesgo de slippage."],
+      ["Limit order", "Orden que solo se ejecuta si el precio llega al nivel que pediste. Sin slippage (o la orden no se llena)."],
+      ["Fill", "Cuando una orden se ejecuta. Un 'partial fill' es cuando se llena solo parte."],
+    ],
+  },
+  {
+    title: "⚖️ Regulación",
+    color: "border-rose-300 dark:border-rose-700",
+    terms: [
+      ["PDT (Pattern Day Trader)", "Regla FINRA que exigía $25k mínimo si hacías >3 day trades en 5 días. Fue eliminada en junio 2026 (Notice 26-10), pero algunos brokers aún la aplican hasta oct 2027."],
+      ["8-K", "Reporte OBLIGATORIO ante la SEC cuando pasa algo material en una empresa (CEO cambia, fusión, bancarrota, earnings). trader-news los lee."],
+      ["10-K / 10-Q", "Reportes anuales (10-K) y trimestrales (10-Q) de empresas públicas. trader-analyst los procesa."],
+      ["STOCK Act", "Ley que obliga a los congresistas de EEUU a reportar sus trades >$1,000 dentro de 45 días. trader-pelosi monitorea estas disclosures."],
+    ],
+  },
+  {
+    title: "🛠️ Operación con el pack",
+    color: "border-teal-300 dark:border-teal-700",
+    terms: [
+      ["Paper trading", "Operar con dinero ficticio. El pack lo tiene activado por default (paper: true en config). Alpaca ofrece una cuenta paper gratis."],
+      ["Live trading", "Operar con dinero REAL. Requiere cambiar paper:false en config, cuenta Alpaca real, y pasar todos los checkpoints de seguridad."],
+      ["Pipeline", "La cadena de skills en orden: scanner → news → entry → exit → timemachine → budget → risk → broker. Cada una lee del archivo anterior."],
+      ["Skill", "Cada módulo del pack (trader-scanner, trader-news, etc.). Es un script de Python autónomo con su propio SKILL.md y archivo .py."],
+      ["Checkpoint", "Cada una de las 4 barreras antes de que una orden real salga: trader-risk PASS → tu YES → Allow once de Claude → broker llama API."],
+      ["Fixture", "Datos reales congelados en el repo (en tests/fixtures/). Sirven para correr tests o hacer demos offline. No se actualizan automáticamente."],
+    ],
+  },
+];
+
+function Glossary() {
+  const [query, setQuery] = useState("");
+  const filtered = useMemo(() => {
+    if (!query.trim()) return GLOSSARY;
+    const q = query.toLowerCase();
+    return GLOSSARY.map(cat => ({
+      ...cat,
+      terms: cat.terms.filter(([term, def]) => term.toLowerCase().includes(q) || def.toLowerCase().includes(q)),
+    })).filter(cat => cat.terms.length > 0);
+  }, [query]);
+
+  return (
+    <div>
+      <div className="mb-4">
+        <input
+          type="text"
+          placeholder="Buscar un término... (ej: '2R', 'stop', 'paper')"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="w-full border border-slate-300 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 rounded-lg px-4 py-2.5 text-sm"
+        />
+      </div>
+      <div className="space-y-3">
+        {filtered.map((cat, i) => (
+          <details key={i} open className={`border-l-4 ${cat.color} bg-slate-50 dark:bg-slate-800/50 rounded-r-lg`}>
+            <summary className="px-4 py-3 font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
+              <span className="chevron text-slate-500">▶</span>
+              {cat.title}
+              <span className="ml-auto text-xs text-slate-500 dark:text-slate-400 font-normal">{cat.terms.length} {cat.terms.length === 1 ? "término" : "términos"}</span>
+            </summary>
+            <dl className="px-4 pb-4 space-y-3">
+              {cat.terms.map(([term, def], j) => (
+                <div key={j} className="border-l-2 border-slate-200 dark:border-slate-700 pl-3">
+                  <dt className="font-semibold text-slate-800 dark:text-slate-200 text-sm">{term}</dt>
+                  <dd className="text-sm text-slate-600 dark:text-slate-400 mt-1">{def}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        ))}
+        {filtered.length === 0 && (
+          <p className="text-center text-slate-500 dark:text-slate-400 py-8 text-sm">No se encontró "{query}".</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Theme toggle
+// ============================================================================
+function ThemeToggle({ theme, setTheme }) {
+  return (
+    <button
+      onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+      className="p-2 rounded-lg bg-white/10 hover:bg-white/20 transition text-white"
+      title={theme === "dark" ? "Modo claro" : "Modo oscuro"}
+    >
+      {theme === "dark" ? (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+      ) : (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      )}
+    </button>
+  );
+}
+
+function downloadConfig(cfg) {
+  const configJson = {
+    budget: cfg.capital,
+    cash_buffer_pct: 10,
+    max_position_pct: 75,
+    max_order_usd: Math.round(cfg.capital * 0.8),
+    min_order_usd: 5,
+    max_loss_per_trade_usd: cfg.riskPerTrade,
+    max_daily_loss_usd: cfg.maxDailyLoss,
+    max_trades_per_day: cfg.maxTradesPerDay,
+    max_orders_per_day: Math.max(10, cfg.maxTradesPerDay * 3),
+    min_reward_risk: cfg.targetR,
+    require_stop: true,
+    no_entries_before: "09:45",
+    no_entries_after: "15:30",
+    flat_by: "15:55",
+    fractional: false,
+    broker: "alpaca",
+    paper: true,
+    blocked: [],
+    allow_options: false,
+    allow_margin: false,
+    allow_short: false,
+    pdt_guard: cfg.capital < 25000,
+    sec_user_agent: "Tu Nombre tu@email.com"
+  };
+  const blob = new Blob([JSON.stringify(configJson, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = "config.json";
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+const PRESETS = {
+  conservador: { capital: 5000, riskPct: 1, targetR: 1.5, maxTradesPerDay: 2, winRate: 55, tradingDays: 21 },
+  "meta-1k":   { capital: 10000, riskPct: 1, targetR: 2, maxTradesPerDay: 3, winRate: 55, tradingDays: 21 },
+  agresivo:    { capital: 10000, riskPct: 2, targetR: 2, maxTradesPerDay: 3, winRate: 55, tradingDays: 21 },
+  elite:       { capital: 25000, riskPct: 1, targetR: 2, maxTradesPerDay: 3, winRate: 60, tradingDays: 21 },
+};
+
+// ============================================================================
+// Main App
+// ============================================================================
+function App() {
+  const [theme, setTheme] = useState(() => {
+    try {
+      const saved = localStorage.getItem("dts-theme");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch {}
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
+
+  useEffect(() => {
+    if (theme === "dark") document.documentElement.classList.add("dark");
+    else document.documentElement.classList.remove("dark");
+    try { localStorage.setItem("dts-theme", theme); } catch {}
+  }, [theme]);
+
+  const [capital, setCapital] = useState(10000);
+  const [goal, setGoal] = useState(1000);
+  const [riskPct, setRiskPct] = useState(1);
+  const [targetR, setTargetR] = useState(2);
+  const [maxTradesPerDay, setMaxTradesPerDay] = useState(3);
+  const [winRate, setWinRate] = useState(55);
+  const [tradingDays, setTradingDays] = useState(21);
+  const [costsPerTrade, setCostsPerTrade] = useState(0.5);
+
+  const riskPerTrade = Math.round(capital * (riskPct / 100));
+  const maxDailyLoss = riskPerTrade * maxTradesPerDay;
+
+  const cfg = useMemo(() => ({
+    capital, riskPerTrade, maxDailyLoss, maxTradesPerDay, targetR, tradingDays, costsPerTrade
+  }), [capital, riskPerTrade, maxDailyLoss, maxTradesPerDay, targetR, tradingDays, costsPerTrade]);
+
+  const mc = useMemo(() => monteCarlo(cfg, winRate / 100, 3000), [cfg, winRate]);
+  const paths = useMemo(() => simulate12Months(cfg, winRate / 100, 100), [cfg, winRate]);
+  const hitGoal = useMemo(() => mc.results.filter(r => r >= goal).length / mc.results.length, [mc, goal]);
+
+  const applyPreset = (name) => {
+    const p = PRESETS[name];
+    setCapital(p.capital); setRiskPct(p.riskPct); setTargetR(p.targetR);
+    setMaxTradesPerDay(p.maxTradesPerDay); setWinRate(p.winRate); setTradingDays(p.tradingDays);
+  };
+
+  const wrLabel =
+    winRate < 45 ? "novato / sin edge" :
+    winRate < 55 ? "principiante" :
+    winRate < 60 ? "promedio" :
+    winRate < 65 ? "bueno" :
+    winRate < 70 ? "muy bueno" : "elite";
+
+  const goalStatus =
+    hitGoal >= 0.7 ? { color: "green", label: "Muy probable" } :
+    hitGoal >= 0.4 ? { color: "yellow", label: "Posible" } :
+    hitGoal >= 0.15 ? { color: "yellow", label: "Difícil" } :
+    { color: "red", label: "Improbable" };
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-16 text-slate-900 dark:text-slate-100">
+      <header className="bg-gradient-to-r from-blue-700 to-indigo-800 dark:from-blue-900 dark:to-indigo-950 text-white py-8 px-6 shadow-lg">
+        <div className="max-w-7xl mx-auto flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold">Day Trader — Panel Operativo</h1>
+            <p className="text-blue-100 mt-2">Configura tus parámetros y ve en vivo las probabilidades. Basado en el pack <code className="bg-blue-800/50 px-2 py-0.5 rounded">day-trader-skill</code> v2.1.0.</p>
+          </div>
+          <ThemeToggle theme={theme} setTheme={setTheme} />
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-6 mt-6 space-y-6">
+
+        <section className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
+          <h2 className="text-sm font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide mb-3">Perfiles predefinidos</h2>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => applyPreset("conservador")} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition text-slate-800 dark:text-slate-200">🛡️ Conservador — $5k, 1.5R</button>
+            <button onClick={() => applyPreset("meta-1k")} className="px-4 py-2 bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/40 dark:hover:bg-blue-800/60 text-blue-800 dark:text-blue-300 rounded-lg text-sm font-medium transition">🎯 Meta $1k/mes — $10k, 2R</button>
+            <button onClick={() => applyPreset("agresivo")} className="px-4 py-2 bg-orange-100 hover:bg-orange-200 dark:bg-orange-900/40 dark:hover:bg-orange-800/60 text-orange-800 dark:text-orange-300 rounded-lg text-sm font-medium transition">⚡ Agresivo — $10k, 2% risk</button>
+            <button onClick={() => applyPreset("elite")} className="px-4 py-2 bg-purple-100 hover:bg-purple-200 dark:bg-purple-900/40 dark:hover:bg-purple-800/60 text-purple-800 dark:text-purple-300 rounded-lg text-sm font-medium transition">⭐ Elite — $25k, 60% WR</button>
+          </div>
+        </section>
+
+        <div className="grid md:grid-cols-5 gap-6">
+          <section className="md:col-span-2 bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
+            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-4">Tu configuración</h2>
+
+            <div className="mb-6">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-3">Capital y meta</h3>
+              <NumInput label="Capital inicial" help="El stake total depositado UNA sola vez en tu cuenta de broker. No es un gasto mensual." value={capital} onChange={setCapital} />
+              <NumInput label="Meta de ganancia mensual" help="Cuánto quieres ganar al mes en USD netos. El panel te dice qué probabilidad tienes de alcanzarlo con los otros parámetros." value={goal} onChange={setGoal} />
+            </div>
+
+            <div className="mb-6">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-3">Riesgo</h3>
+              <Slider label="Risk por trade" help="% de tu capital que arriesgas en cada trade. Lo clásico es 1-2%. Más de 2% y los drawdowns se vuelven peligrosos." value={riskPct} min={0.5} max={5} step={0.5} onChange={setRiskPct} fmt={(v) => v.toFixed(1)} unit="%" />
+              <div className="text-xs text-slate-500 dark:text-slate-400 -mt-2 mb-3">= <span className="font-mono font-semibold">{fmtUSD(riskPerTrade)}</span> USD por trade · pérdida diaria máxima <span className="font-mono">{fmtUSD(maxDailyLoss)}</span></div>
+              <Select label="Target R:R" help="Qué ratio reward:risk buscas. 1R = target igual al stop. 2R = target al doble del stop (más plausible estadísticamente)." value={targetR} onChange={setTargetR} options={[
+                { value: 1, label: "1R (break-even 50%)" },
+                { value: 1.5, label: "1.5R (break-even 40%)" },
+                { value: 2, label: "2R (break-even 33%) ⭐ recomendado" },
+                { value: 3, label: "3R (break-even 25%)" },
+              ]} />
+              <Slider label="Max trades por día" help="Cuántas oportunidades vas a tomar al día. Menos = más selectividad." value={maxTradesPerDay} min={1} max={5} step={1} onChange={setMaxTradesPerDay} />
+            </div>
+
+            <div className="mb-6">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-3">Hipótesis</h3>
+              <Slider label={`Win rate esperado · ${wrLabel}`} help="% de trades que esperas ganar. En paper trading sabes tu win rate real en 30-50 trades. Sin backtest honesto, no asumas más de 55%." value={winRate} min={35} max={75} step={1} onChange={setWinRate} fmt={(v) => v} unit="%" />
+              <Slider label="Días trading por mes" help="Días hábiles con mercado abierto. 21 es el estándar. Si trabajas part-time y solo operas ciertos días, baja este número." value={tradingDays} min={5} max={22} step={1} onChange={setTradingDays} />
+              <NumInput label="Costo por trade" help="Slippage + comisión estimados en USD por trade completo (round-trip). Alpaca cobra $0 en comisiones; el costo real es slippage. $0.50-1.00 es realista." value={costsPerTrade} onChange={setCostsPerTrade} unit="$" />
+            </div>
+
+            <button onClick={() => downloadConfig(cfg)} className="w-full bg-slate-800 dark:bg-slate-700 hover:bg-slate-900 dark:hover:bg-slate-600 text-white font-medium py-2.5 rounded-lg transition flex items-center justify-center gap-2">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Descargar config.json
+            </button>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 text-center">Lo pones en <code className="inline">~/trading/trader/config.json</code></p>
+          </section>
+
+          <section className="md:col-span-3 space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <Metric label="Ganancia esperada /mes" value={fmtUSD(mc.mean)} sub={`ROI ${((mc.mean / capital) * 100).toFixed(1)}%`} color={mc.mean > 0 ? "green" : "red"} />
+              <Metric label={`% de llegar a ${fmtUSD(goal)}`} value={fmtPct(hitGoal, 0)} sub={goalStatus.label} color={goalStatus.color} />
+              <Metric label="Mejor mes (p95)" value={fmtUSD(mc.p95)} sub="5% de los meses" color="green" />
+              <Metric label="Peor mes (p5)" value={fmtUSD(mc.p5)} sub="5% de los meses" color="red" />
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
+              <CapitalChart bands={paths.bands} goal={capital + goal * 12} capital={capital} />
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">Áreas sombreadas: percentil 5-95 (claro) y 25-75 (medio). Línea azul: mediana de 100 trayectorias simuladas.</p>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
+              <PnLHistogram results={mc.results} goal={goal} />
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">Rojo: meses con pérdida · Azul: meses con ganancia menor a meta · Verde: meses que cruzan la meta.</p>
+            </div>
+          </section>
+        </div>
+
+        <section className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
+          <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-3">Sensibilidad por win rate (misma config, distinto skill)</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">Con tu config actual, así cambia tu P&L mensual según el win rate que logres mantener.</p>
+          <WinRateMatrix cfg={cfg} />
+        </section>
+
+        <section className="bg-amber-50 dark:bg-amber-900/20 border-l-4 border-amber-500 rounded-xl p-5">
+          <h2 className="text-lg font-bold text-amber-900 dark:text-amber-200 mb-2">⚠ La realidad histórica del setup ORB</h2>
+          <p className="text-sm text-amber-900 dark:text-amber-200">Nuestro backtest sobre TSLA (2026-10-19, 59 sesiones reales) dio <strong>avg R neto de costos = -0.080 R</strong>. Es decir: <strong>la regla ORB "pura" pierde plata</strong> en promedio.</p>
+          <p className="text-sm text-amber-900 dark:text-amber-200 mt-2">El win rate que pongas aquí es tu <em>hipótesis</em>. Confírmalo con 30-50 trades en paper antes de pasar a live.</p>
+        </section>
+
+        <section className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
+          <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-3">📘 Glosario (para cuando no recuerdes un término)</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">Todos los conceptos del panel explicados en simple. Buscador incluido.</p>
+          <Glossary />
+        </section>
+
+        <section className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200 dark:border-slate-800 p-5">
+          <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-3">Rutina diaria</h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">Checklist cronológico para operar hoy. Los tiempos son ET.</p>
+          <DailyRoutine />
+        </section>
+
+        <footer className="text-center text-sm text-slate-500 dark:text-slate-500 pt-4 border-t border-slate-200 dark:border-slate-800">
+          Panel operativo · Todo corre en tu navegador. Nada se envía a servidores. No es consejo financiero.<br />
+          Repo: <a href="https://github.com/andreszuluagac/day-trader-skill" className="text-blue-600 dark:text-blue-400 hover:underline" target="_blank" rel="noopener">github.com/andreszuluagac/day-trader-skill</a>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
