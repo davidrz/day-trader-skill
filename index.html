@@ -733,27 +733,41 @@ read -p "Presiona Enter para cerrar..."
         </button>
       </div>
 
-      <details className="text-xs text-slate-600 dark:text-slate-400">
-        <summary className="cursor-pointer font-medium"><span className="chevron">▶</span> ¿Cómo lo uso?</summary>
-        <div className="mt-2 pl-4 space-y-2">
-          <div><strong>Opción A — copiar comando:</strong></div>
-          <ol className="list-decimal pl-5 space-y-1">
-            <li>Click en "📋 Copiar comando"</li>
-            <li>Abre Terminal (⌘+Espacio → "Terminal")</li>
-            <li>Pega (⌘+V) y Enter. Se corre y escribe <code className="inline">~/trading/trader/watchlist.json</code></li>
-            <li>Vuelve acá y click en "📂 Subir watchlist.json"</li>
-          </ol>
-          <div className="mt-3"><strong>Opción B — doble-click el .command:</strong></div>
-          <ol className="list-decimal pl-5 space-y-1">
-            <li>Click en "💾 Descargar .command"</li>
-            <li>En Finder: click derecho sobre el archivo → "Abrir" (la primera vez, para saltar Gatekeeper)</li>
-            <li>Terminal lo corre automáticamente. Al terminar presiona Enter para cerrar.</li>
-            <li>Vuelve acá y click en "📂 Subir watchlist.json"</li>
-          </ol>
-          <div className="mt-3 text-slate-500 dark:text-slate-500">
-            <strong>¿Por qué no se puede un solo click que lo haga todo?</strong><br />
-            Por seguridad, los navegadores no pueden ejecutar comandos ni acceder a tu disco. Es una barrera que protege a todos los usuarios de la web. El workaround es el .command que tú apruebas la primera vez.
+      <details className="text-xs text-slate-600 dark:text-slate-400" open>
+        <summary className="cursor-pointer font-medium"><span className="chevron">▶</span> ¿Cómo lo uso? (y qué hacer si Mac dice "no puedo verificar")</summary>
+        <div className="mt-2 pl-4 space-y-3">
+
+          <div>
+            <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1">Opción A (más simple) — Copiar y pegar en Terminal</div>
+            <ol className="list-decimal pl-5 space-y-1">
+              <li>Click en "📋 Copiar comando"</li>
+              <li>Abre Terminal (⌘+Espacio → "Terminal")</li>
+              <li>Pega (⌘+V) y Enter. Se corre y escribe <code className="inline">~/trading/trader/watchlist.json</code></li>
+              <li>Vuelve acá y click en "📂 Subir watchlist.json"</li>
+            </ol>
           </div>
+
+          <div>
+            <div className="font-semibold text-slate-700 dark:text-slate-300 mb-1">Opción B — Doble-click en el .command descargado</div>
+            <div className="bg-amber-50 dark:bg-amber-900/20 border-l-4 border-amber-400 dark:border-amber-600 p-2 rounded mb-2">
+              <strong>⚠ macOS Gatekeeper</strong>: La primera vez que abres un .command descargado, Mac muestra <em>"...no puedo verificar que no contenga software malicioso..."</em>. Es normal, no es un error. Tres formas de resolverlo:
+            </div>
+            <ol className="list-decimal pl-5 space-y-1">
+              <li><strong>Click derecho sobre el archivo → "Abrir"</strong> (en vez de doble-click). Sale el diálogo otra vez pero ahora con un botón "Abrir" → click. Después doble-click funciona siempre para ese archivo.</li>
+              <li><strong>O, quitar la cuarentena con un solo comando</strong> (Terminal):
+                <pre className="bg-slate-100 dark:bg-slate-800 p-2 rounded mt-1 overflow-x-auto">xattr -d com.apple.quarantine ~/Downloads/scan-*.command</pre>
+              </li>
+              <li><strong>O, ejecutarlo con <code className="inline">bash</code></strong> (ignora Gatekeeper):
+                <pre className="bg-slate-100 dark:bg-slate-800 p-2 rounded mt-1 overflow-x-auto">bash ~/Downloads/scan-orb-0945.command</pre>
+              </li>
+            </ol>
+          </div>
+
+          <div className="text-slate-500 dark:text-slate-500 text-[11px] pt-2 border-t border-slate-200 dark:border-slate-700">
+            <strong>¿Por qué no un solo click que haga todo?</strong><br />
+            Por seguridad, los navegadores no pueden ejecutar comandos ni tocar tu disco. Es una barrera estándar que protege a todos los usuarios de la web. El .command es el workaround más limpio, y Gatekeeper es la capa extra de macOS.
+          </div>
+
         </div>
       </details>
     </div>
